@@ -180,6 +180,7 @@ export class TemplateEditorComponent implements OnInit {
         if (result) {
           this.ociChartLookupStatus = 'not-found';
         }
+        this.clearChartSelection();
         return;
       }
 
@@ -187,7 +188,12 @@ export class TemplateEditorComponent implements OnInit {
       const chartReference = `${result.registry.url.replace(/\/+$/, '')}/${result.chartPath}`; // strip trailing slashes
       this.ociChartVersionsByReference[chartReference] = result.versions;
 
-      this.currentTemplateModel.effectiveTemplate.chartName = chartReference;
+      const template = this.currentTemplateModel.effectiveTemplate;
+      if (template.chartName !== chartReference) {
+        // the version of a previously selected chart doesn't necessarily exist for this one
+        template.chartVersion = undefined;
+      }
+      template.chartName = chartReference;
       this.helmChartSettingsChanged();
     });
   }
@@ -223,6 +229,16 @@ export class TemplateEditorComponent implements OnInit {
         });
       });
     })
+  }
+
+  private clearChartSelection() {
+    const template = this.currentTemplateModel?.effectiveTemplate;
+    if (!template?.chartName) {
+      return;
+    }
+    template.chartName = '';
+    template.chartVersion = undefined;
+    this.helmChartSettingsChanged();
   }
 
   // is used to display the version after the registry part, e.g helm-charts/demo/0.1.0 -> 0.1.0

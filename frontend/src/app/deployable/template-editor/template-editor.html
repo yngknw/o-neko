@@ -68,13 +68,14 @@
     <mat-form-field  class="oci-chart-path-field" *ngIf="currentRegistryIsOci && currentHelmChartNames.length === 0" (focusin)="chartNameFocused = true" (focusout)="chartNameFocused = false">
       <mat-label>{{'components.templateEditor.ociChartPath' | translate}}</mat-label>
       <input matInput [formControl]="ociChartPathControl" [placeholder]="(currentRegistry?.url || '') + '/...'">
-      <div *ngIf="chartNameFocused" matSuffix class="oci-chart-status" fxLayout="row" fxLayoutAlign="center center">
+      <div matSuffix class="oci-chart-status" fxLayout="row" fxLayoutAlign="center center">
         <mat-icon
-          *ngIf="ociChartLookupStatus === 'found'" svgIcon="mdi:check-circle" class="green"
+          *ngIf="chartNameFocused && ociChartLookupStatus === 'found'" svgIcon="mdi:check-circle" class="green"
           [matTooltip]="'components.templateEditor.ociChartFound' | translate">
         </mat-icon>
+        <!-- the error stays visible without focus, but not for an empty field -->
         <mat-icon
-          *ngIf="ociChartLookupStatus === 'not-found'" svgIcon="mdi:close-circle" class="red"
+          *ngIf="ociChartLookupStatus === 'not-found' && (chartNameFocused || ociChartPathControl.value?.trim())" svgIcon="mdi:close-circle" class="red"
           [matTooltip]="'components.templateEditor.ociChartNotFound' | translate">
         </mat-icon>
       </div>
