@@ -93,6 +93,8 @@ export class TemplateEditorComponent implements OnInit {
   public registryByRegistryId: {[id: string]: HelmRegistry} = {};
   public chartRegistries: Observable<Array<HelmRegistry>>;
   public chartsByRegistry: {[registry: string]: HelmCharts} = {};
+  // charts found via the free text lookup, kept separate so they don't turn the free text field into a select
+  public ociChartVersionsByReference: {[chartReference: string]: Array<HelmChartVersion>} = {};
   public ociChartPathControl = new UntypedFormControl('');
   public ociChartLookupStatus: 'found' | 'not-found' = 'not-found';
   public chartNameFocused: boolean;
@@ -134,6 +136,10 @@ export class TemplateEditorComponent implements OnInit {
   }
 
   public get currentHelmChartVersions(): Array<HelmChartVersion> {
+    const lookedUpVersions = this.ociChartVersionsByReference[this.currentTemplateModel.effectiveTemplate.chartName];
+    if (lookedUpVersions) {
+      return lookedUpVersions;
+    }
     if (!this.currentHelmCharts) {
       return [];
     }
@@ -179,8 +185,7 @@ export class TemplateEditorComponent implements OnInit {
 
       this.ociChartLookupStatus = 'found';
       const chartReference = `${result.registry.url.replace(/\/+$/, '')}/${result.chartPath}`; // strip trailing slashes
-      const existingCharts = this.chartsByRegistry[result.registry.id] || {registryId: result.registry.id, charts: {}};
-      this.chartsByRegistry[result.registry.id] = {...existingCharts, charts: {...existingCharts.charts, [chartReference]: result.versions}};
+      this.ociChartVersionsByReference[chartReference] = result.versions;
 
       this.currentTemplateModel.effectiveTemplate.chartName = chartReference;
       this.helmChartSettingsChanged();
