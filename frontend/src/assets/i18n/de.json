@@ -106,6 +106,7 @@
       "chartRegistry": "Chart Registry",
       "chartName": "Chartname",
       "ociChartPath": "Chart-Pfad",
+      "ociChartPathPlaceholder": "z. B. my-chart",
       "ociChartFound": "Helm Chart unter diesem Pfad gefunden",
       "ociChartNotFound": "Unter diesem Pfad wurde kein Helm Chart gefunden",
       "chartVersion": "Chartversion",
