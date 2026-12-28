@@ -30,7 +30,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class HelmCommands {
 
-	private final Helm helm = new Helm();
+	private final Helm helm;
 
 	private final Counter commandErrorCounter;
 	private final Timer addRepoTimer;
@@ -46,6 +46,12 @@ public class HelmCommands {
 	private final HelmRegistryRepository helmRegistryRepository;
 
 	public HelmCommands(MeterRegistry meterRegistry, HelmRegistryRepository helmRegistryRepository) {
+		this(meterRegistry, helmRegistryRepository, new Helm());
+	}
+
+	@VisibleForTesting
+	HelmCommands(MeterRegistry meterRegistry, HelmRegistryRepository helmRegistryRepository, Helm helm) {
+		this.helm = helm;
 		this.helmRegistryRepository = helmRegistryRepository;
 		this.commandErrorCounter = Counter.builder(new MetricNameBuilder().amountOf("helm.command.errors").build())
 				.description("number of errors during Helm command execution")
@@ -71,7 +77,9 @@ public class HelmCommands {
 		try {
 			addRepoTimer.record(() -> {
 				if (helmRegistry.isOCIRegistry()) {
-					helm.loginToRegistry(helmRegistry.getUrl(), helmRegistry.getUsername(), helmRegistry.getPassword());
+					if (hasCredentials(helmRegistry)) {
+						helm.loginToRegistry(helmRegistry.getUrl(), helmRegistry.getUsername(), helmRegistry.getPassword());
+					}
 				} else {
 					helm.addRepo(helmRegistry.getName(), helmRegistry.getUrl(), helmRegistry.getUsername(), helmRegistry.getPassword());
 				}
@@ -86,7 +94,10 @@ public class HelmCommands {
 		try {
 			deleteRepoTimer.record(() -> {
 				if (helmRegistry.isOCIRegistry()) {
-					helm.logoutFromRegistry(helmRegistry.getUrl());
+					// there is no login to log out from for anonymous OCI registries
+					if (hasCredentials(helmRegistry)) {
+						helm.logoutFromRegistry(helmRegistry.getUrl());
+					}
 				} else {
 					helm.removeRepo(helmRegistry.getName());
 				}
@@ -95,6 +106,10 @@ public class HelmCommands {
 			commandErrorCounter.increment();
 			throw HelmRegistryException.fromCommandException(e, helmRegistry.getUrl(), helmRegistry.getName());
 		}
+	}
+
+	private boolean hasCredentials(ReadableHelmRegistry helmRegistry) {
+		return StringUtils.isNotBlank(helmRegistry.getUsername());
 	}
 
 	public synchronized void updateReposNotTooOften() {
