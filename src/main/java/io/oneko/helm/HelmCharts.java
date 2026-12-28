@@ -11,8 +11,10 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
+import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 
@@ -28,6 +30,10 @@ public class HelmCharts {
 	private final HelmRegistryRepository helmRegistryRepository;
 	private final OciHelmChartDiscoveryService ociHelmChartDiscoveryService;
 	private final LoadingCache<UUID, HelmChartsDTO> chartsCache;
+	private final Cache<OciChartLookupKey, List<HelmChartsDTO.HelmChartVersionDTO>> ociChartLookupCache;
+
+	private record OciChartLookupKey(UUID registryId, String chartPath) {
+	}
 
 	public HelmCharts(HelmRegistryRepository helmRegistryRepository, HelmCommands helmCommands,
 										 OciHelmChartDiscoveryService ociHelmChartDiscoveryService, MeterRegistry meterRegistry) {
@@ -57,6 +63,12 @@ public class HelmCharts {
 						.orElseThrow(() -> new IllegalArgumentException("registry not found"))
 				);
 		CaffeineCacheMetrics.monitor(meterRegistry, chartsCache, "helmChartCache");
+
+		this.ociChartLookupCache = Caffeine.newBuilder()
+				.expireAfterWrite(3, TimeUnit.MINUTES)
+				.recordStats()
+				.build();
+		CaffeineCacheMetrics.monitor(meterRegistry, ociChartLookupCache, "ociHelmChartLookupCache");
 	}
 
 	public Optional<HelmChartsDTO> getChartsByHelmRegistry(UUID registryId) {
@@ -69,18 +81,41 @@ public class HelmCharts {
 
 	public void refreshHelmChartsInRegistry(UUID registryId) {
 		chartsCache.refresh(registryId);
+		invalidateOciChartLookups(registryId);
 	}
 
 	public void invalidateHelmChartsInRegistry(UUID registryId) {
 		chartsCache.invalidate(registryId);
+		invalidateOciChartLookups(registryId);
+	}
+
+	private void invalidateOciChartLookups(UUID registryId) {
+		ociChartLookupCache.asMap().keySet().removeIf(key -> key.registryId().equals(registryId));
 	}
 
 	/**
 	 * Looks up the available versions of a single, known chart in an OCI registry by its path relative to the
 	 * registry's URL. This is the fallback for OCI registries whose catalog endpoint isn't supported (and therefore
 	 * doesn't show up via {@link #getChartsByHelmRegistry(UUID)}), e.g. Docker Hub, GHCR or ECR.
+	 * <p>
+	 * Found charts are cached for a while, so typing the same chart path again doesn't hit the registry. Lookups
+	 * that found nothing aren't cached, so a chart that has just been pushed shows up right away.
 	 */
 	public List<HelmChartsDTO.HelmChartVersionDTO> lookupOciChartVersions(UUID registryId, String chartPath) throws HelmRegistryException {
+		OciChartLookupKey key = new OciChartLookupKey(registryId, StringUtils.strip(StringUtils.trimToEmpty(chartPath), "/"));
+		List<HelmChartsDTO.HelmChartVersionDTO> cachedVersions = ociChartLookupCache.getIfPresent(key);
+		if (cachedVersions != null) {
+			return cachedVersions;
+		}
+
+		List<HelmChartsDTO.HelmChartVersionDTO> versions = loadOciChartVersions(registryId, key.chartPath());
+		if (!versions.isEmpty()) {
+			ociChartLookupCache.put(key, versions);
+		}
+		return versions;
+	}
+
+	private List<HelmChartsDTO.HelmChartVersionDTO> loadOciChartVersions(UUID registryId, String chartPath) throws HelmRegistryException {
 		ReadableHelmRegistry registry = helmRegistryRepository.getById(registryId)
 				.orElseThrow(() -> new HelmRegistryException("Helm registry " + registryId + " not found"));
 		if (!registry.isOCIRegistry()) {
