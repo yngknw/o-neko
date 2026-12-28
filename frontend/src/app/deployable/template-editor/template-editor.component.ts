@@ -161,7 +161,7 @@ export class TemplateEditorComponent implements OnInit {
     this.chartRegistries = this.rest.helm().getAllHelmRegistries();
 
     this.ociChartPathControl.valueChanges.pipe(
-      debounceTime(500),
+      debounceTime(300),
       distinctUntilChanged(),
       switchMap((chartPath: string) => {
         const registry = this.currentRegistry;

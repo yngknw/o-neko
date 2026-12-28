@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
@@ -35,10 +36,16 @@ import lombok.extern.slf4j.Slf4j;
  * repos, which can be searched via their index.yaml).
  */
 @Slf4j
-public class OciHelmRegistryClient {
+public class OciHelmRegistryClient implements AutoCloseable {
 
 	private static final String HELM_CHART_CONFIG_MEDIA_TYPE = "application/vnd.cncf.helm.config.v1+json";
 	private static final String MANIFEST_ACCEPT_HEADER = "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+	private static final int TAGS_PAGE_SIZE = 1000;
+	/**
+	 * Helm chart versions have to be SemVer 2. Since '+' isn't allowed in OCI tags, helm pushes build metadata with
+	 * a '_' instead. Anything else (e.g. cosign signatures tagged sha256-....sig) can't be a chart version.
+	 */
+	private static final Pattern CHART_VERSION_TAG = Pattern.compile("^v?\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(_[0-9A-Za-z.-]+)?$");
 
 	private final String host;
 	private final String baseUrl;
@@ -98,61 +105,68 @@ public class OciHelmRegistryClient {
 
 	/**
 	 * Lists all helm chart versions found in the given repository (a path relative to the registry host, as returned
-	 * by {@link #listChartRepositories()} or {@link #resolveRepositoryPath(String)}). Tags that turn out not to be
-	 * helm charts (e.g. container images sharing the same repository) are silently skipped.
+	 * by {@link #listChartRepositories()} or {@link #resolveRepositoryPath(String)}). Returns an empty list if the
+	 * repository doesn't contain helm charts (e.g. it holds container images).
 	 */
 	public List<Chart> listChartsIn(String repositoryPath) throws HelmRegistryException {
-		String chartReference = "oci://" + host + "/" + repositoryPath;
-		List<Chart> charts = new ArrayList<>();
-		for (String tag : getTags(repositoryPath)) {
-			try {
-				getChartConfig(repositoryPath, tag)
-						.ifPresent(config -> charts.add(new Chart(chartReference, tag, config.getAppVersion(), config.getDescription())));
-			} catch (HelmRegistryException e) {
-				log.warn("failed to inspect OCI artifact {}:{}, skipping it during helm chart discovery", repositoryPath, tag, e);
-			}
+		List<String> versionTags = getTags(repositoryPath).stream()
+				.filter(tag -> CHART_VERSION_TAG.matcher(tag).matches())
+				.toList();
+		if (versionTags.isEmpty() || !isHelmChart(repositoryPath, versionTags.get(0))) {
+			return List.of();
 		}
-		return charts;
+
+		String chartReference = "oci://" + host + "/" + repositoryPath;
+		return versionTags.stream()
+				.map(tag -> new Chart(chartReference, tag.replace('_', '+'), null, null))
+				.collect(Collectors.toList());
 	}
 
 	private List<String> getTags(String repositoryPath) throws HelmRegistryException {
-		JsonNode result = get("/v2/" + repositoryPath + "/tags/list", "repository:" + repositoryPath + ":pull");
+		String scope = "repository:" + repositoryPath + ":pull";
 		List<String> tags = new ArrayList<>();
-		result.path("tags").forEach(node -> tags.add(node.asText()));
+		String path = "/v2/" + repositoryPath + "/tags/list?n=" + TAGS_PAGE_SIZE;
+		while (path != null) {
+			JsonResponse page = get(path, scope, "application/json");
+			page.body().path("tags").forEach(node -> tags.add(node.asText()));
+			path = page.nextPath();
+		}
 		return tags;
 	}
 
-	private Optional<HelmOciChartConfig> getChartConfig(String repositoryPath, String tag) throws HelmRegistryException {
-		String scope = "repository:" + repositoryPath + ":pull";
-		JsonNode manifest = get("/v2/" + repositoryPath + "/manifests/" + tag, scope, MANIFEST_ACCEPT_HEADER);
-		JsonNode config = manifest.path("config");
-		if (!HELM_CHART_CONFIG_MEDIA_TYPE.equals(config.path("mediaType").asText())) {
-			log.debug("skipping {}:{} during helm chart discovery, its manifest config media type is '{}' instead of '{}'",
-					repositoryPath, tag, config.path("mediaType").asText(), HELM_CHART_CONFIG_MEDIA_TYPE);
-			return Optional.empty();
+	private boolean isHelmChart(String repositoryPath, String tag) throws HelmRegistryException {
+		JsonNode manifest = get("/v2/" + repositoryPath + "/manifests/" + tag, "repository:" + repositoryPath + ":pull", MANIFEST_ACCEPT_HEADER).body();
+		String configMediaType = manifest.path("config").path("mediaType").asText();
+		if (!HELM_CHART_CONFIG_MEDIA_TYPE.equals(configMediaType)) {
+			log.debug("{} doesn't contain helm charts, the manifest config media type of {} is '{}' instead of '{}'",
+					repositoryPath, tag, configMediaType, HELM_CHART_CONFIG_MEDIA_TYPE);
+			return false;
 		}
-		JsonNode configBlob = get("/v2/" + repositoryPath + "/blobs/" + config.path("digest").asText(), scope);
-		try {
-			return Optional.of(objectMapper.treeToValue(configBlob, HelmOciChartConfig.class));
-		} catch (IOException e) {
-			throw new HelmRegistryException("failed to parse helm chart config of " + repositoryPath + ":" + tag, e);
-		}
+		return true;
+	}
+
+	@Override
+	public void close() throws IOException {
+		httpClient.close();
 	}
 
 	private Optional<JsonNode> tryGet(String path, String scope) {
 		try {
-			return Optional.of(get(path, scope));
+			return Optional.of(get(path, scope, "application/json").body());
 		} catch (HelmRegistryException e) {
 			log.debug("OCI registry {} does not support {}: {}", baseUrl, path, e.getMessage());
 			return Optional.empty();
 		}
 	}
 
-	private JsonNode get(String path, String scope) throws HelmRegistryException {
-		return get(path, scope, "application/json");
+	/**
+	 * @param nextPath the path of the next page as announced by the response's Link header (see the
+	 *                 <a href="https://github.com/opencontainers/distribution-spec/blob/main/spec.md#listing-tags">pagination spec</a>), or null if there is none
+	 */
+	private record JsonResponse(JsonNode body, String nextPath) {
 	}
 
-	private JsonNode get(String path, String scope, String accept) throws HelmRegistryException {
+	private JsonResponse get(String path, String scope, String accept) throws HelmRegistryException {
 		try {
 			String authHeader = staticAuthHeader != null ? staticAuthHeader : authHeadersByScope.get(scope);
 			try (CloseableHttpResponse response = executeGet(path, accept, authHeader)) {
@@ -181,13 +195,17 @@ public class OciHelmRegistryClient {
 		return httpClient.execute(request);
 	}
 
-	private JsonNode parseJsonOrThrow(String path, CloseableHttpResponse response) throws IOException, HelmRegistryException {
+	private JsonResponse parseJsonOrThrow(String path, CloseableHttpResponse response) throws IOException, HelmRegistryException {
 		String body = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
 		int status = response.getStatusLine().getStatusCode();
 		if (status < 200 || status >= 300) {
 			throw new HelmRegistryException("OCI registry endpoint " + baseUrl + path + " returned status " + status + ": " + body);
 		}
-		return objectMapper.readTree(body);
+		Header link = response.getFirstHeader("Link");
+		String nextPath = link != null && StringUtils.contains(link.getValue(), "rel=\"next\"")
+				? StringUtils.substringBetween(link.getValue(), "<", ">")
+				: null;
+		return new JsonResponse(objectMapper.readTree(body), nextPath);
 	}
 
 	private HelmRegistryException toException(String path, CloseableHttpResponse response) {

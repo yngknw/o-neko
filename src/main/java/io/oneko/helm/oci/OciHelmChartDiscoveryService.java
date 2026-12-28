@@ -1,5 +1,6 @@
 package io.oneko.helm.oci;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -28,16 +29,20 @@ public class OciHelmChartDiscoveryService {
 	 * {@link #lookupChart(HelmRegistry, String)} as a fallback for those in a UI.
 	 */
 	public List<Chart> discoverCharts(HelmRegistry registry) {
-		OciHelmRegistryClient client = new OciHelmRegistryClient(registry, objectMapper);
-		List<Chart> charts = new ArrayList<>();
-		for (String repository : client.listChartRepositories()) {
-			try {
-				charts.addAll(client.listChartsIn(repository));
-			} catch (HelmRegistryException e) {
-				log.warn("failed to list helm charts in OCI repository {} of registry {}", repository, registry.getName(), e);
+		try (OciHelmRegistryClient client = new OciHelmRegistryClient(registry, objectMapper)) {
+			List<Chart> charts = new ArrayList<>();
+			for (String repository : client.listChartRepositories()) {
+				try {
+					charts.addAll(client.listChartsIn(repository));
+				} catch (HelmRegistryException e) {
+					log.warn("failed to list helm charts in OCI repository {} of registry {}", repository, registry.getName(), e);
+				}
 			}
+			return charts;
+		} catch (IOException e) {
+			log.warn("failed to close the http client for OCI registry {}", registry.getName(), e);
+			return List.of();
 		}
-		return charts;
 	}
 
 	/**
@@ -46,8 +51,11 @@ public class OciHelmChartDiscoveryService {
 	 * therefore also works against registries that don't support it (e.g. Docker Hub, GHCR, ECR).
 	 */
 	public List<Chart> lookupChart(HelmRegistry registry, String chartPath) throws HelmRegistryException {
-		OciHelmRegistryClient client = new OciHelmRegistryClient(registry, objectMapper);
-		return client.listChartsIn(client.resolveRepositoryPath(chartPath));
+		try (OciHelmRegistryClient client = new OciHelmRegistryClient(registry, objectMapper)) {
+			return client.listChartsIn(client.resolveRepositoryPath(chartPath));
+		} catch (IOException e) {
+			throw new HelmRegistryException("failed to close the http client for OCI registry " + registry.getName(), e);
+		}
 	}
 
 }
